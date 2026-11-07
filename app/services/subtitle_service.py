@@ -1,3 +1,4 @@
+from app.services.task_manager import TaskCancelledException
 import json
 import re
 import subprocess
@@ -18,10 +19,12 @@ class SubtitleFetcher:
 
     def __init__(self, url: str, video_id: str, lang: str = "ja", 
                  cache_dir: Path = Path("cache"), 
-                 temp_dir: Path = None):
+                 temp_dir: Path = None,
+                 task_state = None):
         self.url = url
         self.video_id = video_id
         self.lang = lang
+        self.task_state = task_state
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.cache_file = self.cache_dir / f"{video_id}_{lang}.json"
@@ -32,6 +35,42 @@ class SubtitleFetcher:
         self.temp_dir = Path(temp_dir)
         self.temp_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _is_japanese_code(code: str) -> bool:
+        """言語コードが日本語系（ja, ja-JP, ja-origなど）か判定する。"""
+        if not code:
+            return False
+        base = code.lower().replace("_", "-").split("-")[0]
+        return base == "ja"
+
+    @staticmethod
+    def _is_english_code(code: str) -> bool:
+        """言語コードが英語系（en, en-US, en-GB, en-origなど）か判定する。"""
+        if not code:
+            return False
+        base = code.lower().replace("_", "-").split("-")[0]
+        return base == "en"
+
+    def _is_valid_cache_for_requested_lang(self, entries: List[Dict]) -> bool:
+        """キャッシュ内の字幕テキストが妥当な言語（日本語または英語フォールバック）か判定する。
+        過去の取得でアラビア語などの意図しない言語がキャッシュされている場合は無効化する。
+        """
+        if not entries:
+            return False
+        sample_text = " ".join(e.get("text", "") for e in entries[:30])
+        # 日本語文字（ひらがな、カタカナ、漢字）が含まれていれば日本語字幕として有効
+        if re.search(r'[぀-ゟ゠-ヿ一-鿿]', sample_text):
+            return True
+        # 日本語がない場合、英字が主体（70%以上）であれば英語フォールバックとして有効
+        clean = re.sub(r'&[a-zA-Z]+;', ' ', sample_text)
+        letters = [c for c in clean if c.isalpha()]
+        if letters:
+            latin_count = sum(1 for c in letters if ('a' <= c <= 'z' or 'A' <= c <= 'Z'))
+            if (latin_count / len(letters)) >= 0.7:
+                return True
+        # 日本語でも英語でもない言語のみの場合はキャッシュ無効
+        return False
+
     def fetch(self) -> List[Dict]:
         """字幕を取得し、リスト `[{"start": float, "text": str}, ...]` で返す。
         キャッシュがあればそれを利用する。
@@ -40,7 +79,11 @@ class SubtitleFetcher:
         if self.cache_file.exists():
             try:
                 with open(self.cache_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    entries = json.load(f)
+                if self._is_valid_cache_for_requested_lang(entries):
+                    return entries
+                else:
+                    print(f"既存のキャッシュ ({self.cache_file}) の言語が適切でないため、再取得します。")
             except Exception as e:
                 print(f"キャッシュの読み込みに失敗しました: {e}")
 
@@ -78,8 +121,11 @@ class SubtitleFetcher:
                         return url
             return None
 
-        # 1. 日本語の手動字幕
-        for lang_code in [self.lang, f"{self.lang}-JP"]:
+        # 1. 日本語の手動字幕 (ja, ja-JP)
+        ja_sub_candidates = ["ja", "ja-JP"] + [
+            k for k in subtitles.keys() if self._is_japanese_code(k) and k not in ["ja", "ja-JP"]
+        ]
+        for lang_code in ja_sub_candidates:
             if lang_code in subtitles:
                 url = extract_vtt_url(subtitles[lang_code], allow_tlang=False)
                 if url:
@@ -87,33 +133,120 @@ class SubtitleFetcher:
                     return url, lang_code
 
         # 2. 日本語のオリジナル自動字幕 (ja-orig, ja)
-        for lang_code in [f"{self.lang}-orig", self.lang]:
+        ja_auto_candidates = ["ja-orig", "ja", "ja-JP"] + [
+            k for k in automatic_captions.keys() if self._is_japanese_code(k) and k not in ["ja-orig", "ja", "ja-JP"]
+        ]
+        for lang_code in ja_auto_candidates:
             if lang_code in automatic_captions:
                 url = extract_vtt_url(automatic_captions[lang_code], allow_tlang=False)
                 if url:
                     print(f"オリジナル自動字幕（日本語: {lang_code}）を検出しました。")
                     return url, lang_code
 
-        # 3. 他言語の手動字幕
-        for lang_code, formats in subtitles.items():
-            url = extract_vtt_url(formats, allow_tlang=False)
+        # 3. 英語の手動字幕 (en, en-US, en-GB, etc.)
+        en_preferred = ["en", "en-US", "en-GB", "en-CA", "en-AU"]
+        en_sub_candidates = [k for k in en_preferred if k in subtitles] + [
+            k for k in subtitles.keys() if self._is_english_code(k) and k not in en_preferred
+        ]
+        for lang_code in en_sub_candidates:
+            url = extract_vtt_url(subtitles[lang_code], allow_tlang=False)
             if url:
-                print(f"他言語の手動字幕（{lang_code}）を検出しました。")
+                print(f"手動字幕（英語: {lang_code}）を検出しました。")
                 return url, lang_code
 
-        # 4. 他言語のオリジナル自動字幕（tlang なし）
-        orig_langs = [l for l in automatic_captions.keys() if l.endswith("-orig")]
-        for lang_code in orig_langs:
+        # 4. 英語のオリジナル自動字幕 (en-orig, en, etc.)
+        en_auto_orig = [k for k in automatic_captions.keys() if self._is_english_code(k) and k.endswith("-orig")]
+        en_auto_candidates = en_auto_orig + [
+            k for k in en_preferred if k in automatic_captions and k not in en_auto_orig
+        ] + [
+            k for k in automatic_captions.keys() if self._is_english_code(k) and k not in en_auto_orig and k not in en_preferred
+        ]
+        for lang_code in en_auto_candidates:
             url = extract_vtt_url(automatic_captions[lang_code], allow_tlang=False)
             if url:
-                print(f"他言語のオリジナル自動字幕（{lang_code}）を検出しました。")
+                print(f"オリジナル自動字幕（英語: {lang_code}）を検出しました。")
                 return url, lang_code
 
-        for lang_code, formats in automatic_captions.items():
-            url = extract_vtt_url(formats, allow_tlang=False)
-            if url:
-                print(f"他言語の自動字幕（{lang_code}）を検出しました。")
-                return url, lang_code
+        # 5. 日本語も英語もない場合（他言語しかない場合）
+        # 他言語の候補一覧を収集
+        other_subs = [
+            k for k in subtitles.keys() if not self._is_japanese_code(k) and not self._is_english_code(k)
+        ]
+        other_auto_orig = [
+            k for k in automatic_captions.keys()
+            if not self._is_japanese_code(k) and not self._is_english_code(k) and k.endswith("-orig")
+        ]
+        other_auto = [
+            k for k in automatic_captions.keys()
+            if not self._is_japanese_code(k) and not self._is_english_code(k) and not k.endswith("-orig")
+        ]
+
+        has_other_captions = bool(other_subs or other_auto_orig or other_auto)
+
+        if has_other_captions:
+            # ユーザーに確認を求める（task_state がある場合）
+            if self.task_state:
+                print("日本語または英語の文字起こしがありません。ユーザーの確認を待機中...")
+                self.task_state.status = "waiting_subtitle_confirm"
+                self.task_state.log("日本語または英語の文字起こしがありません。中止しますか？", self.task_state.progress)
+                self.task_state.confirm_event.clear()
+                self.task_state.confirm_event.wait()
+
+                if self.task_state.confirm_response == "abort":
+                    print("ユーザーにより字幕取得が中止されました。")
+                    raise TaskCancelledException("日本語または英語の文字起こしがないため、ユーザーによって中止されました。")
+                else:
+                    self.task_state.status = "processing"
+                    self.task_state.log("他言語の文字起こしを選択して処理を継続します。", self.task_state.progress)
+
+            # 「いいえ（継続）」の場合、または task_state が無い場合は「アラビア語の次の言語」を選択
+            def select_next_after_arabic(candidates: list) -> Optional[str]:
+                if not candidates:
+                    return None
+                # アラビア語（ar, ar-*, ar_*）のインデックスを探す
+                arabic_indices = [
+                    i for i, c in enumerate(candidates)
+                    if c.lower().replace("_", "-").split("-")[0] == "ar"
+                ]
+                if arabic_indices:
+                    last_ar_idx = arabic_indices[-1]
+                    if last_ar_idx + 1 < len(candidates):
+                        return candidates[last_ar_idx + 1]
+                # アラビア語の次がない、またはアラビア語が含まれない場合は、アラビア語以外で最初の候補
+                non_arabic = [
+                    c for c in candidates
+                    if c.lower().replace("_", "-").split("-")[0] != "ar"
+                ]
+                if non_arabic:
+                    return non_arabic[0]
+                return candidates[0]
+
+            # 手動字幕があれば優先
+            if other_subs:
+                chosen = select_next_after_arabic(other_subs)
+                if chosen and chosen in subtitles:
+                    url = extract_vtt_url(subtitles[chosen], allow_tlang=False)
+                    if url:
+                        print(f"他言語の手動字幕（アラビア語の次: {chosen}）を検出しました。")
+                        return url, chosen
+
+            # オリジナル自動字幕（-orig）
+            if other_auto_orig:
+                chosen = select_next_after_arabic(other_auto_orig)
+                if chosen and chosen in automatic_captions:
+                    url = extract_vtt_url(automatic_captions[chosen], allow_tlang=False)
+                    if url:
+                        print(f"他言語のオリジナル自動字幕（アラビア語の次: {chosen}）を検出しました。")
+                        return url, chosen
+
+            # 通常の自動字幕
+            if other_auto:
+                chosen = select_next_after_arabic(other_auto)
+                if chosen and chosen in automatic_captions:
+                    url = extract_vtt_url(automatic_captions[chosen], allow_tlang=False)
+                    if url:
+                        print(f"他言語の自動字幕（アラビア語の次: {chosen}）を検出しました。")
+                        return url, chosen
 
         return None, None
 
@@ -171,6 +304,9 @@ class SubtitleFetcher:
         # メタデータからの取得に失敗した場合はフォールバックとして CLI を実行
         print("メタデータから直接取得できなかったため、フォールバック方式でダウンロードします...")
         vtt_file = self._download_vtt_with_ytdlp_fallback(lang=self.lang)
+        if not vtt_file:
+            # 日本語が無い場合は英語を優先
+            vtt_file = self._download_vtt_with_ytdlp_fallback(lang="en.*,en")
         if not vtt_file:
             vtt_file = self._download_vtt_with_ytdlp_fallback(lang=None)
 
@@ -252,13 +388,21 @@ class SubtitleFetcher:
                 print(f"yt-dlp 出力: {result.stdout}")
                 
                 # ダウンロードされたファイルを探索する
-                vtt_pattern = f"{self.video_id}.{lang}.vtt" if lang else f"{self.video_id}.*.vtt"
-                vtt_files = list(self.temp_dir.glob(vtt_pattern))
-                if not vtt_files:
-                    # フォールバックとしてすべての .vtt ファイルを検索
-                    vtt_files = list(self.temp_dir.glob("*.vtt"))
-
+                vtt_files = list(self.temp_dir.glob("*.vtt"))
                 if vtt_files:
+                    # 日本語、英語、その他の順で優先ソート
+                    def lang_priority(p: Path) -> int:
+                        name = p.name.lower()
+                        parts = name.split(".")
+                        if len(parts) >= 3:
+                            lang_part = parts[-2]
+                            if lang_part.startswith("ja"):
+                                return 1
+                            if lang_part.startswith("en"):
+                                return 2
+                        return 3
+
+                    vtt_files.sort(key=lang_priority)
                     vtt_file = vtt_files[0]
                     print(f"VTT ファイルを取得しました: {vtt_file}")
                     return str(vtt_file)

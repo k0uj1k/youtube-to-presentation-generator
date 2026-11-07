@@ -348,14 +348,16 @@ def extract_video_id(url: str) -> str:
     raise ValueError("無効なYouTube URLまたは動画IDです。")
 
 
-def get_transcript(url: str, video_id: str) -> list:
+def get_transcript(url: str, video_id: str, task_state=None) -> list:
     """
     動画の字幕（文字起こし）を取得する。SubtitleFetcher のみで取得する。取得できない場合は空リストを返す。
     """
     from .subtitle_service import SubtitleFetcher
-    fetcher = SubtitleFetcher(url, video_id, lang="ja")
+    fetcher = SubtitleFetcher(url, video_id, lang="ja", task_state=task_state)
     try:
         return fetcher.fetch()
+    except TaskCancelledException:
+        raise
     except Exception as e:
         print(f"字幕の取得に失敗しました: {e}")
         return []
@@ -796,7 +798,7 @@ def process_youtube_to_presentation(
     if task_state:
         task_state.log("YouTube動画の字幕を取得中...", 5)
     print("字幕の取得中...")
-    transcript = get_transcript(url, video_id)
+    transcript = get_transcript(url, video_id, task_state=task_state)
     if transcript:
         print(f"字幕を取得しました（{len(transcript)} エントリ）。")
         if task_state:

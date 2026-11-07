@@ -25,6 +25,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const btnUseTranslation = document.getElementById("btn-use-translation");
     const btnUseOriginal = document.getElementById("btn-use-original");
 
+    const subtitleConfirmArea = document.getElementById("subtitle-confirm-area");
+    const btnSubtitleAbort = document.getElementById("btn-subtitle-abort");
+    const btnSubtitleContinue = document.getElementById("btn-subtitle-continue");
+
     const limitConfirmArea = document.getElementById("limit-confirm-area");
     const btnConfirmAbort = document.getElementById("btn-confirm-abort");
     const btnConfirmContinue = document.getElementById("btn-confirm-continue");
@@ -195,6 +199,17 @@ document.addEventListener("DOMContentLoaded", () => {
         if (btnUseOriginal) {
             btnUseOriginal.disabled = false;
         }
+        // 字幕言語確認UIのリセット
+        if (subtitleConfirmArea) {
+            subtitleConfirmArea.classList.add("hidden");
+        }
+        if (btnSubtitleAbort) {
+            btnSubtitleAbort.disabled = false;
+        }
+        if (btnSubtitleContinue) {
+            btnSubtitleContinue.disabled = false;
+        }
+
         // 制限確認UIのリセット
         if (limitConfirmArea) {
             limitConfirmArea.classList.add("hidden");
@@ -294,6 +309,78 @@ document.addEventListener("DOMContentLoaded", () => {
                 showToast("error", "エラーが発生しました", err.message);
                 btnUseTranslation.disabled = false;
                 btnUseOriginal.disabled = false;
+            }
+        });
+    }
+
+    // 字幕言語確認ボタンイベントの設定
+    if (btnSubtitleAbort && btnSubtitleContinue) {
+        btnSubtitleAbort.addEventListener("click", async () => {
+            if (!currentTaskId) return;
+            btnSubtitleAbort.disabled = true;
+            btnSubtitleContinue.disabled = true;
+
+            try {
+                const response = await fetch(`/api/confirm/${currentTaskId}`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        action: "abort"
+                    })
+                });
+                if (!response.ok) throw new Error("中止リクエストの送信に失敗しました。");
+
+                if (subtitleConfirmArea) subtitleConfirmArea.classList.add("hidden");
+                const spinner = loadingSection.querySelector(".loader-spinner");
+                if (spinner) spinner.classList.remove("hidden");
+
+                btnSubtitleAbort.disabled = false;
+                btnSubtitleContinue.disabled = false;
+
+                showToast("info", "処理中止", "処理を中止しました。");
+                resetUI();
+                currentTaskId = null;
+            } catch (err) {
+                console.error(err);
+                showToast("error", "エラーが発生しました", err.message);
+                btnSubtitleAbort.disabled = false;
+                btnSubtitleContinue.disabled = false;
+            }
+        });
+
+        btnSubtitleContinue.addEventListener("click", async () => {
+            if (!currentTaskId) return;
+            btnSubtitleAbort.disabled = true;
+            btnSubtitleContinue.disabled = true;
+
+            try {
+                const response = await fetch(`/api/confirm/${currentTaskId}`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        action: "continue"
+                    })
+                });
+                if (!response.ok) throw new Error("確認応答の送信に失敗しました。");
+
+                if (subtitleConfirmArea) subtitleConfirmArea.classList.add("hidden");
+                const spinner = loadingSection.querySelector(".loader-spinner");
+                if (spinner) spinner.classList.remove("hidden");
+
+                btnSubtitleAbort.disabled = false;
+                btnSubtitleContinue.disabled = false;
+
+                // ポーリングを再開
+                pollingInterval = setInterval(pollTask, 1000);
+            } catch (err) {
+                console.error(err);
+                showToast("error", "エラーが発生しました", err.message);
+                btnSubtitleAbort.disabled = false;
+                btnSubtitleContinue.disabled = false;
             }
         });
     }
@@ -554,6 +641,20 @@ document.addEventListener("DOMContentLoaded", () => {
                     }
 
                     // 状態に応じた処理
+                    if (statusData.status === "waiting_subtitle_confirm") {
+                        // 一時的にポーリングを停止
+                        clearInterval(pollingInterval);
+                        pollingInterval = null;
+
+                        // ローダースピナーを隠す
+                        const spinner = loadingSection.querySelector(".loader-spinner");
+                        if (spinner) spinner.classList.add("hidden");
+
+                        // 字幕言語確認エリアを表示
+                        if (subtitleConfirmArea) subtitleConfirmArea.classList.remove("hidden");
+                        return;
+                    }
+
                     if (statusData.status === "waiting_confirm") {
                         // 一時的にポーリングを停止
                         clearInterval(pollingInterval);
