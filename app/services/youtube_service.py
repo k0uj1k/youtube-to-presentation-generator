@@ -371,11 +371,6 @@ def download_video(url: str, output_path: str) -> str:
     base_opts = {
         'quiet': True,
         'no_warnings': True,
-        'extractor_args': {
-            'youtube': {
-                'player_client': ['android', 'web']
-            }
-        },
     }
     
     try:
@@ -391,15 +386,10 @@ def download_video(url: str, output_path: str) -> str:
     if not os.path.exists(output_path):
         print(f"動画をダウンロードします: {output_path}")
         ydl_opts = {
-            'format': 'bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=1080][vcodec^=avc1]/best[ext=mp4]',
+            'format': 'bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=1080][vcodec^=avc1]/best[ext=mp4]/best[height<=1080]/best',
             'outtmpl': output_path,
             'quiet': True,
             'no_warnings': True,
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['android', 'web']
-                }
-            },
         }
         
         max_retries = 2

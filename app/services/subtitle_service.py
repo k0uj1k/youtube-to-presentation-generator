@@ -279,11 +279,6 @@ class SubtitleFetcher:
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["android", "web"]
-                }
-            },
         }
 
         info = None
@@ -332,12 +327,11 @@ class SubtitleFetcher:
                     print(f"古い VTT ファイル {f} のクリーンアップに失敗: {e}")
 
         # yt-dlp コマンドのオプション構築
-        # Python 仮想環境の yt_dlp を直接実行し、429対策として extractor-args を指定
+        # Python 仮想環境の yt_dlp を直接実行
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--no-update",
             "--skip-download",
-            "--extractor-args", "youtube:player_client=android,web",
             "--sub-format", "vtt",
         ]
         
